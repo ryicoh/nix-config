@@ -1,0 +1,21 @@
+#!/bin/sh
+# Remove Claude Code's "Claude-Session:" trailer from commit messages.
+set -eu
+
+msg_file="$1"
+tmp_file="$(mktemp)"
+trap 'rm -f "$tmp_file"' EXIT
+
+# Drop Claude-Session lines and any trailing blank lines left behind.
+awk '
+  /^Claude-Session:/ { next }
+  /^[[:space:]]*$/ { blank = blank $0 "\n"; next }
+  { printf "%s", blank; blank = ""; print }
+' "$msg_file" >"$tmp_file"
+cat "$tmp_file" >"$msg_file"
+
+# A global core.hooksPath disables repository-local hooks, so chain to them.
+local_hook="$(git rev-parse --git-common-dir)/hooks/commit-msg"
+if [ -x "$local_hook" ]; then
+  exec "$local_hook" "$@"
+fi
