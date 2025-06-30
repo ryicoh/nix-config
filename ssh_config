@@ -1,0 +1,14 @@
+IgnoreUnknown UseKeychain
+
+Host github.com
+	IgnoreUnknown UseKeychain
+	AddKeysToAgent yes
+	UseKeychain yes
+	IdentityFile ~/.ssh/github_rsa
+Host ryicoh-mac-mini-1.tailaa8b54.ts.net ryicoh-mac-mini-2.tailaa8b54.ts.net ryicoh-mac-mini-3.tailaa8b54.ts.net
+	IgnoreUnknown UseKeychain
+	AddKeysToAgent yes
+	UseKeychain yes
+	StrictHostKeyChecking accept-new
+	IdentityFile ~/.ssh/ryicoh_mac_rsa
+	ForwardAgent yes

@@ -1,1 +1,6 @@
+*.swp
 result
+tmp/
+
+ssh_keys/*
+!ssh_keys/*.pub

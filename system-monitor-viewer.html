@@ -1,0 +1,111 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>mac-system-monitor viewer</title>
+<!-- system-monitor.shが記録したCSVを選ぶとグラフにする。外部ライブラリなし、データはどこにも送らない。 -->
+<style>
+  body { margin: 16px; font: 14px system-ui; color-scheme: light dark; }
+  #info { position: sticky; top: 0; padding: 8px 0; background: Canvas; }
+  .group { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 16px; margin-bottom: 24px; }
+  figure { margin: 0; }
+  text { fill: GrayText; font-size: 18px; }
+</style>
+<input type="file" accept=".csv" multiple id="files">
+<div id="info">iCloud Drive/mac-system-monitor/&lt;ホスト名&gt;/ のCSVを選んでください</div>
+<div id="charts"></div>
+<script>
+const GiB = 2 ** 30, GAP = 5 * 60e3, W = 600, H = 170, L = 44; // GAP以上記録が空いたら線を途切れさせる
+const num = (s) => (s ? Number(s) : NaN);
+// 累計値の列(_total)を、前の行との差から1秒あたりのMB(1MB=1048576バイト)にする。途切れや再起動で累計が戻ったところは欠損
+const rate = (k) => (r) => (r.prev && num(r[k]) >= num(r.prev[k]) ? (num(r[k]) - num(r.prev[k])) / ((r.t - r.prev.t) / 1000) / 2 ** 20 : NaN);
+// 1グループを1行に並べる。gb: 率に添える使用量/総容量。メモリはアクティビティモニタ、ディスクはFinderと同じ単位で換算する
+const GROUPS = [
+  [
+    { title: 'CPU使用率 (user + sys)', unit: '%', max: 100, get: (r) => num(r.cpu_user_pct) + num(r.cpu_sys_pct) },
+    { title: 'ロードアベレージ (1分)', unit: '', get: (r) => num(r.load_avg_1m) },
+  ], [
+    { title: 'メモリ使用率', unit: '%', max: 100, get: (r) => num(r.mem_used_pct), gb: ['mem_used_bytes', 'mem_total_bytes', GiB] },
+    { title: '圧縮メモリ', unit: 'GB', get: (r) => num(r.mem_compressed_bytes) / GiB },
+  ], [
+    { title: 'スワップ使用量', unit: 'GB', get: (r) => num(r.swap_used_bytes) / GiB },
+    { title: 'スワップイン', unit: 'MB/s', get: rate('swapin_bytes_total') },
+    { title: 'スワップアウト', unit: 'MB/s', get: rate('swapout_bytes_total') },
+  ], [
+    { title: 'ディスク使用率', unit: '%', max: 100, get: (r) => num(r.disk_used_pct), gb: ['disk_used_bytes', 'disk_total_bytes', 1e9] },
+    { title: 'ディスクI/O (読み書き合計)', unit: 'MB/s', get: (r) => num(r.disk_io_mb_per_s) },
+  ], [
+    { title: 'ネットワーク受信', unit: 'MB/s', get: rate('net_in_bytes_total') },
+    { title: 'ネットワーク送信', unit: 'MB/s', get: rate('net_out_bytes_total') },
+  ],
+];
+const METRICS = GROUPS.flat();
+let rows = [], t0, t1;
+const x = (t) => L + ((t - t0) / (t1 - t0)) * (W - L);
+const time = (t) => new Date(t).toLocaleString([], { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+function value(m, r) {
+  const v = m.get(r);
+  if (Number.isNaN(v)) return '欠損';
+  const s = v.toFixed(m.unit === '%' ? 1 : 2) + (m.unit && ' ' + m.unit);
+  const [used, total] = m.gb ? [num(r[m.gb[0]]) / m.gb[2], num(r[m.gb[1]]) / m.gb[2]] : [];
+  return used >= 0 && total > 0 ? `${s} (${used.toFixed(1)} / ${total.toFixed(1)} GB)` : s;
+}
+
+function info(r) {
+  document.getElementById('info').textContent = r
+    ? [new Date(r.t).toLocaleString(), `メモリプレッシャー ${r.memory_pressure || '欠損'}`, ...METRICS.map((m) => `${m.title} ${value(m, r)}`)].join(' / ')
+    : `${rows.length} 件 / 最終記録 ${new Date(t1).toLocaleString()}`;
+}
+
+document.getElementById('files').onchange = async (e) => {
+  rows = [];
+  for (const f of e.target.files) {
+    // 途中で列が変わった日はヘッダー行が追記されているので、ヘッダー行のたびに列名を切り替える
+    let keys = [];
+    for (const line of (await f.text()).trim().split('\n')) {
+      if (line.startsWith('timestamp,')) keys = line.split(',');
+      else rows.push(Object.fromEntries(line.split(',').map((v, i) => [keys[i], v])));
+    }
+  }
+  rows = rows.map((r) => ({ ...r, t: Date.parse(r.timestamp) })).filter((r) => r.t).sort((a, b) => a.t - b.t);
+  rows.forEach((r, i) => (r.prev = i && r.t - rows[i - 1].t <= GAP ? rows[i - 1] : null));
+  if (!rows.length) return (document.getElementById('info').textContent = 'データがありません');
+  [t0, t1] = [rows[0].t, rows.at(-1).t];
+  if (t1 === t0) t1++;
+  info(null);
+  // SVGに埋め込むのは数値と固定の文言だけ
+  document.getElementById('charts').innerHTML = GROUPS.map((g) => '<div class="group">' + g.map((m) => {
+    const vals = rows.map(m.get);
+    const top = m.max ?? (+(Math.max(0, ...vals.filter((v) => !Number.isNaN(v))) * 1.1).toPrecision(2) || 1);
+    const y = (v) => 5 + (1 - Math.min(v, top) / top) * (H - 30);
+    const d = rows.map((r, i) => Number.isNaN(vals[i]) ? ''
+      : (i && !Number.isNaN(vals[i - 1]) && r.t - rows[i - 1].t <= GAP ? 'L' : 'M') + `${x(r.t).toFixed(1)},${y(vals[i]).toFixed(1)}`).join('');
+    return `<figure>${m.title} <b>最新 ${value(m, rows.at(-1))}</b>
+      <svg viewBox="0 0 ${W} ${H}">
+        <path d="M${L},${y(0)}H${W}M${L},${y(top)}H${W}" stroke="#8885"/>
+        <text x="${L - 6}" y="${y(top) + 12}" text-anchor="end">${top}</text>
+        <text x="${L - 6}" y="${y(0) + 4}" text-anchor="end">0</text>
+        <text x="${L}" y="${H - 2}">${time(t0)}</text>
+        <text x="${W}" y="${H - 2}" text-anchor="end">${time(t1)}</text>
+        <path d="${d}" fill="none" stroke="#2a78d6" stroke-width="2"/>
+        <line class="cross" y2="${H - 25}" stroke="GrayText" visibility="hidden"/>
+      </svg></figure>`;
+  }).join('') + '</div>').join('');
+};
+
+// ポインタ位置に最も近い記録の全指標を上部に出し、全グラフに縦線を引く
+const charts = document.getElementById('charts');
+charts.onpointermove = (e) => {
+  const svg = e.target.closest('svg');
+  if (!svg) return;
+  const rect = svg.getBoundingClientRect();
+  const t = t0 + (((e.clientX - rect.left) / rect.width) * W - L) / (W - L) * (t1 - t0);
+  const r = rows.reduce((a, b) => (Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a));
+  for (const c of charts.querySelectorAll('.cross')) c.setAttribute('transform', `translate(${x(r.t)})`), c.setAttribute('visibility', 'visible');
+  info(r);
+};
+charts.onpointerleave = () => {
+  for (const c of charts.querySelectorAll('.cross')) c.setAttribute('visibility', 'hidden');
+  info(null);
+};
+</script>
